@@ -1,0 +1,987 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#0f172a" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="FocusQuest" />
+  <title>FocusQuest — Gamified Pomodoro & Habit RPG</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><rect width=%22100%22 height=%22100%22 rx=%2222%22 fill=%22%234f46e5%22/><text y=%22.9em%22 x=%2212%22 font-size=%2272%22>⚔️</text></svg>" />
+  <link rel="apple-touch-icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><rect width=%22100%22 height=%22100%22 fill=%22%234f46e5%22/><text y=%22.9em%22 x=%2212%22 font-size=%2272%22>⚔️</text></svg>" />
+  
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  
+  <!-- React & ReactDOM -->
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  
+  <!-- Babel for in-browser JSX -->
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  
+  <!-- Lucide Icons -->
+  <script src="https://unpkg.com/lucide@latest"></script>
+
+  <style>
+    body {
+      background-color: #020617;
+      color: #f1f5f9;
+      -webkit-tap-highlight-color: transparent;
+      overscroll-behavior-y: none;
+    }
+    /* Hide scrollbars cleanly */
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: #0f172a; }
+    ::-webkit-scrollbar-thumb { background: #334155; border-radius: 9999px; }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useEffect, useRef, useMemo } = React;
+
+    // Lightweight Lucide Icon wrapper for single-file HTML
+    const Icon = ({ name, className = "w-5 h-5" }) => {
+      const ref = useRef(null);
+      useEffect(() => {
+        if (ref.current && window.lucide) {
+          ref.current.innerHTML = '';
+          const iconEl = document.createElement('i');
+          iconEl.setAttribute('data-lucide', name);
+          iconEl.className = className;
+          ref.current.appendChild(iconEl);
+          window.lucide.createIcons({ root: ref.current });
+        }
+      }, [name, className]);
+      return <span ref={ref} className="inline-flex items-center justify-center shrink-0" />;
+    };
+
+    // Sound Effects via Web Audio API
+    const playSound = (type) => {
+      try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return;
+        const ctx = new AudioCtx();
+        const now = ctx.currentTime;
+
+        if (type === 'complete') {
+          const notes = [523.25, 659.25, 783.99, 1046.5];
+          notes.forEach((freq, i) => {
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.type = 'triangle';
+            osc.frequency.setValueAtTime(freq, now + i * 0.12);
+            gain.gain.setValueAtTime(0.15, now + i * 0.12);
+            gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.12 + 0.5);
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start(now + i * 0.12);
+            osc.stop(now + i * 0.12 + 0.55);
+          });
+        } else if (type === 'levelup') {
+          const notes = [440, 554.37, 659.25, 880, 1108.73];
+          notes.forEach((freq, i) => {
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(freq, now + i * 0.1);
+            gain.gain.setValueAtTime(0.18, now + i * 0.1);
+            gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.1 + 0.6);
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start(now + i * 0.1);
+            osc.stop(now + i * 0.1 + 0.65);
+          });
+        } else if (type === 'click') {
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(600, now);
+          gain.gain.setValueAtTime(0.05, now);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start(now);
+          osc.stop(now + 0.07);
+        }
+      } catch (e) {}
+    };
+
+    const STORAGE_KEY = 'focusquest_rpg_v1';
+
+    const DEFAULT_ACTIVITIES = [
+      { id: 'act-1', name: 'Deep Study & Research', icon: '📚', color: '#6366f1', totalMinutes: 175 },
+      { id: 'act-2', name: 'Coding & App Dev', icon: '💻', color: '#10b981', totalMinutes: 125 },
+      { id: 'act-3', name: 'Language Practice', icon: '🗣️', color: '#f59e0b', totalMinutes: 75 },
+      { id: 'act-4', name: 'Fitness & Mobility', icon: '🏋️', color: '#ef4444', totalMinutes: 100 },
+      { id: 'act-5', name: 'Creative Writing', icon: '✍️', color: '#ec4899', totalMinutes: 50 },
+    ];
+
+    const SHOP_ITEMS = [
+      { id: 'av-knight', type: 'avatar', name: 'Iron Squire', icon: '🛡️', cost: 0, desc: 'Standard apprentice gear.' },
+      { id: 'av-mage', type: 'avatar', name: 'Arcane Scholar', icon: '🧙‍♂️', cost: 150, desc: 'Master of deep focus spells.' },
+      { id: 'av-ninja', type: 'avatar', name: 'Shadow Monk', icon: '🥷', cost: 300, desc: 'Silent, distraction-proof.' },
+      { id: 'av-cyber', type: 'avatar', name: 'Cyber Paladin', icon: '🤖', cost: 500, desc: 'Augmented time-boxing core.' },
+      { id: 'av-dragon', type: 'avatar', name: 'Dragon Knight', icon: '🐉', cost: 900, desc: 'Legendary discipline.' },
+      { id: 'fr-slate', type: 'frame', name: 'Steel Border', css: 'ring-2 ring-slate-500', cost: 0, desc: 'Simple forged steel.' },
+      { id: 'fr-emerald', type: 'frame', name: 'Verdant Aura', css: 'ring-4 ring-emerald-400 shadow-lg shadow-emerald-500/30', cost: 120, desc: 'Calm forest energy.' },
+      { id: 'fr-gold', type: 'frame', name: 'Solar Halo', css: 'ring-4 ring-amber-400 shadow-lg shadow-amber-500/40', cost: 280, desc: 'Radiant streak power.' },
+      { id: 'fr-cosmic', type: 'frame', name: 'Astral Rift', css: 'ring-4 ring-purple-500 shadow-lg shadow-purple-500/50', cost: 600, desc: 'Transcendent concentration.' },
+      { id: 'ti-novice', type: 'title', name: 'Time Apprentice', cost: 0, desc: 'Starting out on the path.' },
+      { id: 'ti-keeper', type: 'title', name: 'Keeper of Hours', cost: 200, desc: 'Protector of deep work.' },
+      { id: 'ti-slayer', type: 'title', name: 'Slayer of Procrastination', cost: 450, desc: 'Feared by distractions.' },
+      { id: 'ti-grandmaster', type: 'title', name: 'Grandmaster of Flow', cost: 850, desc: 'Unbreakable focus.' },
+    ];
+
+    const getTodayStr = () => {
+      const d = new Date();
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    };
+
+    const generateInitialSessions = () => {
+      const sessions = [];
+      const today = new Date();
+      const sampleDistribution = [
+        { daysAgo: 0, actId: 'act-1', mins: 50 },
+        { daysAgo: 1, actId: 'act-2', mins: 75 },
+        { daysAgo: 1, actId: 'act-3', mins: 25 },
+        { daysAgo: 2, actId: 'act-1', mins: 100 },
+        { daysAgo: 3, actId: 'act-4', mins: 50 },
+        { daysAgo: 5, actId: 'act-2', mins: 50 },
+        { daysAgo: 6, actId: 'act-5', mins: 50 },
+        { daysAgo: 8, actId: 'act-1', mins: 25 },
+        { daysAgo: 10, actId: 'act-3', mins: 50 },
+        { daysAgo: 12, actId: 'act-4', mins: 50 },
+      ];
+      sampleDistribution.forEach((item, idx) => {
+        const d = new Date(today);
+        d.setDate(today.getDate() - item.daysAgo);
+        const dateStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+        sessions.push({
+          id: `init-${idx}`,
+          date: dateStr,
+          activityId: item.actId,
+          minutes: item.mins,
+          xpEarned: item.mins * 10,
+          coinsEarned: item.mins * 2,
+          timestamp: d.toISOString(),
+        });
+      });
+      return sessions;
+    };
+
+    const getInitialState = () => ({
+      hero: {
+        name: 'Hero',
+        xp: 5250,
+        coins: 420,
+        equippedAvatar: 'av-knight',
+        equippedFrame: 'fr-slate',
+        equippedTitle: 'ti-novice',
+        unlockedItems: ['av-knight', 'fr-slate', 'ti-novice'],
+      },
+      activities: DEFAULT_ACTIVITIES,
+      sessions: generateInitialSessions(),
+      settings: {
+        focusMins: 25,
+        shortBreakMins: 5,
+        longBreakMins: 15,
+        soundEnabled: true,
+      },
+    });
+
+    function App() {
+      const [state, setState] = useState(() => {
+        try {
+          const saved = localStorage.getItem(STORAGE_KEY);
+          if (saved) return JSON.parse(saved);
+        } catch (e) {}
+        return getInitialState();
+      });
+
+      const [activeTab, setActiveTab] = useState('timer');
+      const [mode, setMode] = useState('focus'); // 'focus' | 'short' | 'long'
+      const [selectedActivityId, setSelectedActivityId] = useState(state.activities[0]?.id || 'act-1');
+      const [secondsLeft, setSecondsLeft] = useState(state.settings.focusMins * 60);
+      const [isRunning, setIsRunning] = useState(false);
+      const [rewardModal, setRewardModal] = useState(null);
+
+      // Calendar state
+      const [calDate, setCalDate] = useState(new Date());
+      const [selectedDayStr, setSelectedDayStr] = useState(getTodayStr());
+
+      // Activity form state
+      const [newActName, setNewActName] = useState('');
+      const [newActIcon, setNewActIcon] = useState('🎯');
+      const [newActColor, setNewActColor] = useState('#6366f1');
+
+      // Save to localStorage
+      useEffect(() => {
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+        } catch (e) {}
+      }, [state]);
+
+      // Calculate Hero Level
+      const levelInfo = useMemo(() => {
+        const xpPerLevel = 500;
+        const level = Math.floor(state.hero.xp / xpPerLevel) + 1;
+        const currentLevelXp = state.hero.xp % xpPerLevel;
+        const progressPct = Math.round((currentLevelXp / xpPerLevel) * 100);
+        return { level, currentLevelXp, xpPerLevel, progressPct };
+      }, [state.hero.xp]);
+
+      // Calculate Streak
+      const streak = useMemo(() => {
+        const activeDates = new Set(state.sessions.map((s) => s.date));
+        let count = 0;
+        const d = new Date();
+        const todayStr = getTodayStr();
+        if (!activeDates.has(todayStr)) {
+          d.setDate(d.getDate() - 1);
+        }
+        while (true) {
+          const str = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+          if (activeDates.has(str)) {
+            count++;
+            d.setDate(d.getDate() - 1);
+          } else {
+            break;
+          }
+        }
+        return count;
+      }, [state.sessions]);
+
+      const getModeDurationSeconds = (m) => {
+        if (m === 'focus') return state.settings.focusMins * 60;
+        if (m === 'short') return state.settings.shortBreakMins * 60;
+        return state.settings.longBreakMins * 60;
+      };
+
+      const switchMode = (newMode) => {
+        setIsRunning(false);
+        setMode(newMode);
+        setSecondsLeft(getModeDurationSeconds(newMode));
+      };
+
+      // Timer Tick
+      useEffect(() => {
+        if (!isRunning) return;
+        const interval = setInterval(() => {
+          setSecondsLeft((prev) => {
+            if (prev <= 1) {
+              clearInterval(interval);
+              handleTimerFinish();
+              return 0;
+            }
+            return prev - 1;
+          });
+        }, 1000);
+        return () => clearInterval(interval);
+      }, [isRunning, mode, selectedActivityId, state.settings]);
+
+      // Update Page Title
+      useEffect(() => {
+        const mins = String(Math.floor(secondsLeft / 60)).padStart(2, '0');
+        const secs = String(secondsLeft % 60).padStart(2, '0');
+        document.title = isRunning ? `${mins}:${secs} — FocusQuest` : 'FocusQuest RPG';
+      }, [secondsLeft, isRunning]);
+
+      const handleTimerFinish = () => {
+        setIsRunning(false);
+        if (mode === 'focus') {
+          const minsCompleted = state.settings.focusMins;
+          const xpEarned = minsCompleted * 10;
+          const coinsEarned = minsCompleted * 2;
+          const oldLevel = Math.floor(state.hero.xp / 500) + 1;
+          const newLevel = Math.floor((state.hero.xp + xpEarned) / 500) + 1;
+          const leveledUp = newLevel > oldLevel;
+
+          if (state.settings.soundEnabled) {
+            playSound(leveledUp ? 'levelup' : 'complete');
+          }
+
+          const newSession = {
+            id: `sess-${Date.now()}`,
+            date: getTodayStr(),
+            activityId: selectedActivityId,
+            minutes: minsCompleted,
+            xpEarned,
+            coinsEarned,
+            timestamp: new Date().toISOString(),
+          };
+
+          setState((prev) => ({
+            ...prev,
+            hero: {
+              ...prev.hero,
+              xp: prev.hero.xp + xpEarned,
+              coins: prev.hero.coins + coinsEarned,
+            },
+            activities: prev.activities.map((a) =>
+              a.id === selectedActivityId ? { ...a, totalMinutes: a.totalMinutes + minsCompleted } : a
+            ),
+            sessions: [newSession, ...prev.sessions],
+          }));
+
+          setRewardModal({ minsCompleted, xpEarned, coinsEarned, leveledUp, newLevel });
+          switchMode('short');
+        } else {
+          if (state.settings.soundEnabled) playSound('complete');
+          switchMode('focus');
+        }
+      };
+
+      const totalSeconds = getModeDurationSeconds(mode);
+      const progress = Math.max(0, Math.min(1, (totalSeconds - secondsLeft) / totalSeconds));
+      const radius = 112;
+      const circumference = 2 * Math.PI * radius;
+      const strokeDashoffset = circumference * (1 - progress);
+
+      const formattedTime = `${String(Math.floor(secondsLeft / 60)).padStart(2, '0')}:${String(
+        secondsLeft % 60
+      ).padStart(2, '0')}`;
+
+      const equippedAvatarObj = SHOP_ITEMS.find((i) => i.id === state.hero.equippedAvatar) || SHOP_ITEMS[0];
+      const equippedFrameObj = SHOP_ITEMS.find((i) => i.id === state.hero.equippedFrame) || SHOP_ITEMS[5];
+      const equippedTitleObj = SHOP_ITEMS.find((i) => i.id === state.hero.equippedTitle) || SHOP_ITEMS[9];
+
+      const handleShopAction = (item) => {
+        const isUnlocked = state.hero.unlockedItems.includes(item.id);
+        if (isUnlocked) {
+          if (state.settings.soundEnabled) playSound('click');
+          setState((prev) => ({
+            ...prev,
+            hero: {
+              ...prev.hero,
+              equippedAvatar: item.type === 'avatar' ? item.id : prev.hero.equippedAvatar,
+              equippedFrame: item.type === 'frame' ? item.id : prev.hero.equippedFrame,
+              equippedTitle: item.type === 'title' ? item.id : prev.hero.equippedTitle,
+            },
+          }));
+        } else if (state.hero.coins >= item.cost) {
+          if (state.settings.soundEnabled) playSound('levelup');
+          setState((prev) => ({
+            ...prev,
+            hero: {
+              ...prev.hero,
+              coins: prev.hero.coins - item.cost,
+              unlockedItems: [...prev.hero.unlockedItems, item.id],
+              equippedAvatar: item.type === 'avatar' ? item.id : prev.hero.equippedAvatar,
+              equippedFrame: item.type === 'frame' ? item.id : prev.hero.equippedFrame,
+              equippedTitle: item.type === 'title' ? item.id : prev.hero.equippedTitle,
+            },
+          }));
+        }
+      };
+
+      const handleAddActivity = (e) => {
+        e.preventDefault();
+        if (!newActName.trim()) return;
+        const newAct = {
+          id: `act-${Date.now()}`,
+          name: newActName.trim(),
+          icon: newActIcon || '🎯',
+          color: newActColor,
+          totalMinutes: 0,
+        };
+        setState((prev) => ({
+          ...prev,
+          activities: [...prev.activities, newAct],
+        }));
+        setSelectedActivityId(newAct.id);
+        setNewActName('');
+      };
+
+      const handleDeleteActivity = (id) => {
+        if (state.activities.length <= 1) return;
+        setState((prev) => {
+          const updated = prev.activities.filter((a) => a.id !== id);
+          if (selectedActivityId === id) setSelectedActivityId(updated[0].id);
+          return { ...prev, activities: updated };
+        });
+      };
+
+      // Calendar Grid Helpers
+      const calendarDays = useMemo(() => {
+        const year = calDate.getFullYear();
+        const month = calDate.getMonth();
+        const firstDay = new Date(year, month, 1).getDay();
+        const daysInMonth = new Date(year, month + 1, 0).getDate();
+        const cells = [];
+        for (let i = 0; i < firstDay; i++) cells.push(null);
+        for (let d = 1; d <= daysInMonth; d++) {
+          const dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+          const daySessions = state.sessions.filter((s) => s.date === dateStr);
+          const totalMins = daySessions.reduce((acc, s) => acc + s.minutes, 0);
+          cells.push({ day: d, dateStr, totalMins, sessions: daySessions });
+        }
+        return cells;
+      }, [calDate, state.sessions]);
+
+      const selectedDaySessions = useMemo(
+        () => state.sessions.filter((s) => s.date === selectedDayStr),
+        [state.sessions, selectedDayStr]
+      );
+
+      const exportBackup = () => {
+        const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `focusquest-backup-${getTodayStr()}.json`;
+        a.click();
+      };
+
+      return (
+        <div className="min-h-screen bg-slate-950 text-slate-100 pb-24 max-w-2xl mx-auto px-4 pt-4">
+          {/* Top Hero RPG Header */}
+          <header className="bg-slate-900/90 border border-slate-800 rounded-2xl p-4 mb-5 shadow-xl">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3.5">
+                <div
+                  className={`w-14 h-14 rounded-2xl bg-slate-800 flex items-center justify-center text-3xl ${equippedFrameObj.css}`}
+                >
+                  {equippedAvatarObj.icon}
+                </div>
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="font-bold text-lg text-white">Lv.{levelInfo.level}</span>
+                    <span className="text-xs font-medium px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">
+                      {equippedTitleObj.name}
+                    </span>
+                  </div>
+                  <div className="mt-1.5 w-36 sm:w-48 bg-slate-800 h-2 rounded-full overflow-hidden">
+                    <div
+                      className="bg-gradient-to-r from-indigo-500 to-purple-500 h-full transition-all duration-500"
+                      style={{ width: `${levelInfo.progressPct}%` }}
+                    />
+                  </div>
+                  <div className="text-[11px] text-slate-400 mt-1">
+                    {levelInfo.currentLevelXp} / {levelInfo.xpPerLevel} XP
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-col items-end gap-1.5">
+                <div className="flex items-center gap-1.5 bg-amber-500/15 border border-amber-500/30 px-3 py-1 rounded-full text-amber-300 font-bold text-sm">
+                  <span>🪙</span>
+                  <span>{state.hero.coins}</span>
+                </div>
+                <div className="flex items-center gap-1 text-xs font-semibold text-orange-400">
+                  <span>🔥</span>
+                  <span>{streak} day streak</span>
+                </div>
+              </div>
+            </div>
+          </header>
+
+          {/* TAB 1: POMODORO TIMER */}
+          {activeTab === 'timer' && (
+            <main className="space-y-6">
+              {/* Mode Selector */}
+              <div className="grid grid-cols-3 gap-2 bg-slate-900 p-1.5 rounded-xl border border-slate-800">
+                {[
+                  { id: 'focus', label: 'Focus Quest', mins: state.settings.focusMins },
+                  { id: 'short', label: 'Short Rest', mins: state.settings.shortBreakMins },
+                  { id: 'long', label: 'Long Rest', mins: state.settings.longBreakMins },
+                ].map((m) => (
+                  <button
+                    key={m.id}
+                    onClick={() => switchMode(m.id)}
+                    className={`py-2 px-2 rounded-lg text-xs sm:text-sm font-semibold transition ${
+                      mode === m.id
+                        ? 'bg-indigo-600 text-white shadow-md'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {m.label} ({m.mins}m)
+                  </button>
+                ))}
+              </div>
+
+              {/* Active Hobby / Quest Selector */}
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-3.5">
+                <label className="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">
+                  Current Quest / Activity
+                </label>
+                <div className="flex gap-2 overflow-x-auto pb-1">
+                  {state.activities.map((act) => {
+                    const active = act.id === selectedActivityId;
+                    return (
+                      <button
+                        key={act.id}
+                        onClick={() => setSelectedActivityId(act.id)}
+                        className={`flex items-center gap-2 px-3.5 py-2 rounded-xl border text-sm font-medium shrink-0 transition ${
+                          active
+                            ? 'bg-slate-800 border-indigo-500 text-white shadow-sm'
+                            : 'bg-slate-950/60 border-slate-800 text-slate-400 hover:border-slate-700'
+                        }`}
+                      >
+                        <span>{act.icon}</span>
+                        <span>{act.name}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Circular SVG Countdown */}
+              <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 flex flex-col items-center justify-center shadow-xl">
+                <div className="relative w-64 h-64 flex items-center justify-center">
+                  <svg className="w-full h-full -rotate-90" viewBox="0 0 260 260">
+                    <circle
+                      cx="130"
+                      cy="130"
+                      r={radius}
+                      stroke="#1e293b"
+                      strokeWidth="12"
+                      fill="transparent"
+                    />
+                    <circle
+                      cx="130"
+                      cy="130"
+                      r={radius}
+                      stroke={mode === 'focus' ? '#6366f1' : '#10b981'}
+                      strokeWidth="12"
+                      strokeLinecap="round"
+                      fill="transparent"
+                      strokeDasharray={circumference}
+                      strokeDashoffset={strokeDashoffset}
+                      className="transition-all duration-500 ease-linear"
+                    />
+                  </svg>
+                  <div className="absolute inset-0 flex flex-col items-center justify-center">
+                    <span className="text-5xl font-black tracking-tight tabular-nums text-white">
+                      {formattedTime}
+                    </span>
+                    <span className="text-xs font-semibold uppercase tracking-widest text-slate-400 mt-2">
+                      {mode === 'focus'
+                        ? `+${state.settings.focusMins * 10} XP • +${state.settings.focusMins * 2} Coins`
+                        : 'Recharge Mana'}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Controls */}
+                <div className="flex items-center gap-4 mt-6">
+                  <button
+                    onClick={() => setIsRunning(!isRunning)}
+                    className={`flex items-center gap-2 px-8 py-3.5 rounded-2xl font-bold text-base shadow-lg transition active:scale-95 ${
+                      isRunning
+                        ? 'bg-amber-500 hover:bg-amber-400 text-slate-950'
+                        : 'bg-indigo-600 hover:bg-indigo-500 text-white'
+                    }`}
+                  >
+                    <Icon name={isRunning ? 'pause' : 'play'} className="w-5 h-5" />
+                    <span>{isRunning ? 'Pause' : 'Start Quest'}</span>
+                  </button>
+
+                  <button
+                    onClick={() => {
+                      setIsRunning(false);
+                      setSecondsLeft(getModeDurationSeconds(mode));
+                    }}
+                    className="p-3.5 rounded-2xl bg-slate-800 hover:bg-slate-700 text-slate-300 transition"
+                    title="Reset Timer"
+                  >
+                    <Icon name="rotate-ccw" className="w-5 h-5" />
+                  </button>
+
+                  <button
+                    onClick={handleTimerFinish}
+                    className="p-3.5 rounded-2xl bg-slate-800 hover:bg-slate-700 text-emerald-400 transition"
+                    title="Complete Session Early"
+                  >
+                    <Icon name="check-circle-2" className="w-5 h-5" />
+                  </button>
+                </div>
+              </div>
+            </main>
+          )}
+
+          {/* TAB 2: CALENDAR PROGRESS */}
+          {activeTab === 'calendar' && (
+            <main className="space-y-5">
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4">
+                <div className="flex items-center justify-between mb-4">
+                  <button
+                    onClick={() => setCalDate(new Date(calDate.getFullYear(), calDate.getMonth() - 1, 1))}
+                    className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700"
+                  >
+                    <Icon name="chevron-left" className="w-4 h-4" />
+                  </button>
+                  <h2 className="font-bold text-base">
+                    {calDate.toLocaleString('default', { month: 'long', year: 'numeric' })}
+                  </h2>
+                  <button
+                    onClick={() => setCalDate(new Date(calDate.getFullYear(), calDate.getMonth() + 1, 1))}
+                    className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700"
+                  >
+                    <Icon name="chevron-right" className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-7 gap-1.5 text-center text-xs font-semibold text-slate-500 mb-2">
+                  {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d) => (
+                    <div key={d}>{d}</div>
+                  ))}
+                </div>
+
+                <div className="grid grid-cols-7 gap-1.5">
+                  {calendarDays.map((cell, idx) => {
+                    if (!cell) return <div key={`empty-${idx}`} className="h-12" />;
+                    const isSelected = cell.dateStr === selectedDayStr;
+                    let bgClass = 'bg-slate-950/60 border-slate-800/80 text-slate-400';
+                    if (cell.totalMins >= 90) bgClass = 'bg-indigo-500/40 border-indigo-400 text-white font-bold';
+                    else if (cell.totalMins >= 45) bgClass = 'bg-indigo-500/25 border-indigo-500/50 text-indigo-100';
+                    else if (cell.totalMins > 0) bgClass = 'bg-indigo-500/15 border-indigo-500/30 text-indigo-200';
+
+                    return (
+                      <button
+                        key={cell.dateStr}
+                        onClick={() => setSelectedDayStr(cell.dateStr)}
+                        className={`h-12 rounded-xl border flex flex-col items-center justify-center relative transition ${bgClass} ${
+                          isSelected ? 'ring-2 ring-amber-400' : ''
+                        }`}
+                      >
+                        <span className="text-xs">{cell.day}</span>
+                        {cell.totalMins > 0 && (
+                          <span className="text-[10px] text-indigo-300 font-medium">{cell.totalMins}m</span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Selected Day Breakdown */}
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4">
+                <h3 className="font-bold text-sm text-slate-300 mb-3">
+                  Quest Log — {selectedDayStr}
+                </h3>
+                {selectedDaySessions.length === 0 ? (
+                  <p className="text-xs text-slate-500 py-4 text-center">
+                    No focus sessions logged on this date.
+                  </p>
+                ) : (
+                  <div className="space-y-2.5">
+                    {selectedDaySessions.map((sess) => {
+                      const act = state.activities.find((a) => a.id === sess.activityId) || {
+                        name: 'Focus Session',
+                        icon: '⚔️',
+                      };
+                      return (
+                        <div
+                          key={sess.id}
+                          className="flex items-center justify-between bg-slate-950/70 border border-slate-800 p-3 rounded-xl"
+                        >
+                          <div className="flex items-center gap-2.5">
+                            <span className="text-xl">{act.icon}</span>
+                            <div>
+                              <div className="text-sm font-semibold text-white">{act.name}</div>
+                              <div className="text-xs text-slate-400">{sess.minutes} minutes focused</div>
+                            </div>
+                          </div>
+                          <div className="text-right text-xs font-semibold">
+                            <div className="text-indigo-400">+{sess.xpEarned} XP</div>
+                            <div className="text-amber-400">+{sess.coinsEarned} 🪙</div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </main>
+          )}
+
+          {/* TAB 3: HOBBIES & ACTIVITIES */}
+          {activeTab === 'activities' && (
+            <main className="space-y-5">
+              <form
+                onSubmit={handleAddActivity}
+                className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3"
+              >
+                <h2 className="font-bold text-sm text-slate-200">Add New Hobby / Skill</h2>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={newActIcon}
+                    onChange={(e) => setNewActIcon(e.target.value)}
+                    className="w-12 text-center bg-slate-950 border border-slate-700 rounded-xl py-2 text-lg"
+                    maxLength={2}
+                    placeholder="🎯"
+                  />
+                  <input
+                    type="text"
+                    value={newActName}
+                    onChange={(e) => setNewActName(e.target.value)}
+                    placeholder="e.g., Guitar, Pharmacology, Drawing..."
+                    className="flex-1 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-indigo-500"
+                  />
+                  <button
+                    type="submit"
+                    className="bg-indigo-600 hover:bg-indigo-500 text-white font-semibold px-4 py-2 rounded-xl text-sm"
+                  >
+                    Add
+                  </button>
+                </div>
+              </form>
+
+              <div className="space-y-3">
+                {state.activities.map((act) => {
+                  const skillLevel = Math.floor(act.totalMinutes / 60) + 1;
+                  const skillPct = Math.round(((act.totalMinutes % 60) / 60) * 100);
+                  return (
+                    <div
+                      key={act.id}
+                      className="bg-slate-900 border border-slate-800 rounded-2xl p-4 flex items-center justify-between gap-3"
+                    >
+                      <div className="flex items-center gap-3 flex-1">
+                        <div className="w-11 h-11 rounded-xl bg-slate-800 flex items-center justify-center text-2xl">
+                          {act.icon}
+                        </div>
+                        <div className="flex-1">
+                          <div className="flex items-center justify-between">
+                            <span className="font-bold text-sm text-white">{act.name}</span>
+                            <span className="text-xs font-semibold text-indigo-400">
+                              Skill Lv.{skillLevel} ({act.totalMinutes}m)
+                            </span>
+                          </div>
+                          <div className="w-full bg-slate-800 h-2 rounded-full overflow-hidden mt-2">
+                            <div
+                              className="bg-indigo-500 h-full transition-all"
+                              style={{ width: `${skillPct}%` }}
+                            />
+                          </div>
+                        </div>
+                      </div>
+                      {state.activities.length > 1 && (
+                        <button
+                          onClick={() => handleDeleteActivity(act.id)}
+                          className="p-2 text-slate-500 hover:text-rose-400"
+                          title="Delete"
+                        >
+                          <Icon name="trash-2" className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </main>
+          )}
+
+          {/* TAB 4: HERO SHOP */}
+          {activeTab === 'shop' && (
+            <main className="space-y-4">
+              <div className="flex items-center justify-between">
+                <h2 className="font-bold text-base">Hero Armory & Titles</h2>
+                <span className="text-xs text-slate-400">Earn 2 Coins per focus minute</span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {SHOP_ITEMS.map((item) => {
+                  const unlocked = state.hero.unlockedItems.includes(item.id);
+                  const equipped =
+                    state.hero.equippedAvatar === item.id ||
+                    state.hero.equippedFrame === item.id ||
+                    state.hero.equippedTitle === item.id;
+                  const canAfford = state.hero.coins >= item.cost;
+
+                  return (
+                    <div
+                      key={item.id}
+                      className={`bg-slate-900 border rounded-2xl p-4 flex flex-col justify-between gap-3 ${
+                        equipped ? 'border-indigo-500' : 'border-slate-800'
+                      }`}
+                    >
+                      <div className="flex items-start gap-3">
+                        <div className="w-11 h-11 rounded-xl bg-slate-800 flex items-center justify-center text-2xl shrink-0">
+                          {item.icon || (item.type === 'frame' ? '🖼️' : '📜')}
+                        </div>
+                        <div>
+                          <div className="font-bold text-sm text-white">{item.name}</div>
+                          <div className="text-[11px] uppercase tracking-wider text-indigo-400 font-semibold">
+                            {item.type}
+                          </div>
+                          <p className="text-xs text-slate-400 mt-1">{item.desc}</p>
+                        </div>
+                      </div>
+
+                      <button
+                        onClick={() => handleShopAction(item)}
+                        disabled={!unlocked && !canAfford}
+                        className={`w-full py-2 rounded-xl text-xs font-bold transition ${
+                          equipped
+                            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                            : unlocked
+                            ? 'bg-slate-800 hover:bg-slate-700 text-white'
+                            : canAfford
+                            ? 'bg-amber-500 hover:bg-amber-400 text-slate-950'
+                            : 'bg-slate-800/50 text-slate-600 cursor-not-allowed'
+                        }`}
+                      >
+                        {equipped ? 'Equipped ✓' : unlocked ? 'Equip' : `Unlock — ${item.cost} 🪙`}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </main>
+          )}
+
+          {/* TAB 5: SETTINGS */}
+          {activeTab === 'settings' && (
+            <main className="space-y-5">
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-4">
+                <h2 className="font-bold text-base">Pomodoro Durations (Minutes)</h2>
+                <div className="grid grid-cols-3 gap-3">
+                  {[
+                    { key: 'focusMins', label: 'Focus' },
+                    { key: 'shortBreakMins', label: 'Short Rest' },
+                    { key: 'longBreakMins', label: 'Long Rest' },
+                  ].map((field) => (
+                    <div key={field.key}>
+                      <label className="block text-xs text-slate-400 mb-1">{field.label}</label>
+                      <input
+                        type="number"
+                        min="1"
+                        max="120"
+                        value={state.settings[field.key]}
+                        onChange={(e) => {
+                          const val = Math.max(1, parseInt(e.target.value, 10) || 1);
+                          setState((prev) => ({
+                            ...prev,
+                            settings: { ...prev.settings, [field.key]: val },
+                          }));
+                          if (
+                            (field.key === 'focusMins' && mode === 'focus') ||
+                            (field.key === 'shortBreakMins' && mode === 'short') ||
+                            (field.key === 'longBreakMins' && mode === 'long')
+                          ) {
+                            setIsRunning(false);
+                            setSecondsLeft(val * 60);
+                          }
+                        }}
+                        className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-sm text-white"
+                      />
+                    </div>
+                  ))}
+                </div>
+
+                <div className="flex items-center justify-between pt-2 border-t border-slate-800">
+                  <span className="text-sm font-medium">Completion Chimes</span>
+                  <button
+                    onClick={() =>
+                      setState((prev) => ({
+                        ...prev,
+                        settings: { ...prev.settings, soundEnabled: !prev.settings.soundEnabled },
+                      }))
+                    }
+                    className={`px-4 py-1.5 rounded-full text-xs font-bold ${
+                      state.settings.soundEnabled
+                        ? 'bg-indigo-600 text-white'
+                        : 'bg-slate-800 text-slate-400'
+                    }`}
+                  >
+                    {state.settings.soundEnabled ? 'Enabled' : 'Muted'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
+                <h2 className="font-bold text-base">Data & Backup</h2>
+                <div className="flex flex-wrap gap-3">
+                  <button
+                    onClick={exportBackup}
+                    className="flex items-center gap-2 bg-slate-800 hover:bg-slate-700 text-white px-4 py-2.5 rounded-xl text-xs font-semibold"
+                  >
+                    <Icon name="download" className="w-4 h-4" />
+                    <span>Export Save (.JSON)</span>
+                  </button>
+                  <button
+                    onClick={() => {
+                      if (confirm('Reset all XP, coins, and history back to starter data?')) {
+                        setState(getInitialState());
+                      }
+                    }}
+                    className="flex items-center gap-2 bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 px-4 py-2.5 rounded-xl text-xs font-semibold"
+                  >
+                    <Icon name="refresh-cw" className="w-4 h-4" />
+                    <span>Reset Data</span>
+                  </button>
+                </div>
+              </div>
+            </main>
+          )}
+
+          {/* Bottom Navigation Bar */}
+          <nav className="fixed bottom-0 left-0 right-0 bg-slate-900/95 backdrop-blur border-t border-slate-800 px-2 py-2 z-40">
+            <div className="max-w-2xl mx-auto grid grid-cols-5 gap-1">
+              {[
+                { id: 'timer', label: 'Timer', icon: 'timer' },
+                { id: 'calendar', label: 'Calendar', icon: 'calendar' },
+                { id: 'activities', label: 'Hobbies', icon: 'swords' },
+                { id: 'shop', label: 'Shop', icon: 'shopping-bag' },
+                { id: 'settings', label: 'Settings', icon: 'settings' },
+              ].map((tab) => {
+                const active = activeTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    onClick={() => setActiveTab(tab.id)}
+                    className={`flex flex-col items-center justify-center py-1.5 rounded-xl transition ${
+                      active ? 'text-indigo-400 bg-indigo-500/10' : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    <Icon name={tab.icon} className="w-5 h-5" />
+                    <span className="text-[11px] font-semibold mt-1">{tab.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </nav>
+
+          {/* Quest Complete Reward Modal */}
+          {rewardModal && (
+            <div className="fixed inset-0 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 z-50">
+              <div className="bg-slate-900 border border-indigo-500/50 rounded-3xl p-6 max-w-sm w-full text-center space-y-4 shadow-2xl">
+                <div className="text-5xl">{rewardModal.leveledUp ? '🎉' : '⚔️'}</div>
+                <h3 className="text-xl font-black text-white">
+                  {rewardModal.leveledUp ? `Level Up! Level ${rewardModal.newLevel}` : 'Quest Complete!'}
+                </h3>
+                <p className="text-sm text-slate-300">
+                  You focused for <strong>{rewardModal.minsCompleted} minutes</strong>.
+                </p>
+                <div className="flex justify-center gap-4 py-2">
+                  <div className="bg-indigo-500/20 border border-indigo-500/40 px-4 py-2 rounded-xl">
+                    <div className="text-xs text-indigo-300">XP Gained</div>
+                    <div className="font-bold text-lg text-white">+{rewardModal.xpEarned}</div>
+                  </div>
+                  <div className="bg-amber-500/20 border border-amber-500/40 px-4 py-2 rounded-xl">
+                    <div className="text-xs text-amber-300">Coins Earned</div>
+                    <div className="font-bold text-lg text-amber-300">+{rewardModal.coinsEarned} 🪙</div>
+                  </div>
+                </div>
+                <button
+                  onClick={() => setRewardModal(null)}
+                  className="w-full bg-indigo-600 hover:bg-indigo-500 text-white font-bold py-3 rounded-xl"
+                >
+                  Claim Rewards
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    const root = ReactDOM.createRoot(document.getElementById('root'));
+    root.render(<App />);
+  </script>
+</body>
+</html>
